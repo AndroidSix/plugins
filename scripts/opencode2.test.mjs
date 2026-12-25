@@ -7,8 +7,11 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
+import { fileURLToPath } from "node:url"
 
-const packages = new URL("../packages/", import.meta.url).pathname
+// a path, not a URL's pathname: on Windows that is "/C:/…", and
+// join made it "\C:\…", which no import finds
+const packages = fileURLToPath(new URL("../packages/", import.meta.url))
 // no request leaves these tests; fetch is put back after them, since a
 // root `bun test` runs every package's files in this one process
 const realFetch = globalThis.fetch
@@ -251,6 +254,43 @@ test("a 1.x plugin's sign-in, models and requests on 2.x", async () => {
   stop()
 })
 
+test("wrapFetch preserves Request.method and Request.signal when init.body overrides it", async () => {
+  const { wrapFetch } = await import(join(packages, "trae", "opencode2.mjs"))
+  const seen = []
+  const controller = new AbortController()
+  const wrapped = wrapFetch(
+    async (url, init) => {
+      seen.push({ url, method: init.method, signal: init.signal, body: init.body, headers: Object.fromEntries(new Headers(init.headers)) })
+      return new Response("{}")
+    },
+    "https://base.invalid/v1",
+    async () => ({ baseURL: "https://real.invalid/v1", key: "sk-live", headers: { "x-extra": "1" } }),
+  )
+  const req = new Request("https://base.invalid/v1/chat/completions", {
+    method: "POST",
+    headers: { authorization: "Bearer opencode2-v1-key", "content-type": "application/json" },
+    body: JSON.stringify({ old: true }),
+    signal: controller.signal,
+  })
+  await wrapped(req, { body: JSON.stringify({ old: false }) })
+  expect(seen).toHaveLength(1)
+  expect(seen[0].url).toBe("https://real.invalid/v1/chat/completions")
+  expect(seen[0].method).toBe("POST")
+  expect(seen[0].signal).toBe(controller.signal)
+  expect(seen[0].body).toBe(JSON.stringify({ old: false }))
+  expect(seen[0].headers).toMatchObject({ authorization: "Bearer sk-live", "content-type": "application/json", "x-extra": "1" })
+
+  // init.method and init.signal still win over the Request's
+  const overrideController = new AbortController()
+  await wrapped(
+    new Request("https://base.invalid/v1/items/1", { method: "POST", body: "a", signal: controller.signal }),
+    { method: "PUT", body: "b", signal: overrideController.signal },
+  )
+  expect(seen[1].method).toBe("PUT")
+  expect(seen[1].signal).toBe(overrideController.signal)
+  expect(seen[1].body).toBe("b")
+})
+
 test("a 1.x code sign-in is a 2.x code sign-in", async () => {
   const { setup } = await import(join(packages, "trae", "opencode2.mjs"))
   const f = fakeContext()
@@ -270,4 +310,141 @@ test("a 1.x code sign-in is a 2.x code sign-in", async () => {
   expect((await r.callback("ok")).access).toBe("a")
   const again = await f.methods[0].authorize({})
   await expect(again.callback("bad")).rejects.toThrow()
+})
+
+// a plugin whose first list is its static one while it reads the real one
+// in the background (agy-cli, plugins#1064): 2.x reads provider.models once
+// at startup, so the adapter reads it once more when provider.warming()
+// ends, and only once
+function slow(state) {
+  return {
+    SlowPlugin: async () => ({
+      auth: { provider: "slow", methods: [{ type: "api", label: "Slow key" }] },
+      config: async (cfg) => {
+        cfg.provider.slow = { npm: "@ai-sdk/openai-compatible", name: "Slow", models: { m1: { name: "M1" } } }
+      },
+      provider: {
+        id: "slow",
+        warming: () => state.warming(),
+        models: async () => {
+          state.reads++
+          return state.ready ? { full: { name: "Full" } } : { stub: { name: "Stub" } }
+        },
+      },
+    }),
+  }
+}
+
+test("a list still warming when 2.x first reads it is read once more when it ends (plugins#1064)", async () => {
+  const { setup } = await import(join(packages, "agy-cli", "opencode2.mjs"))
+  let release
+  const state = { reads: 0, ready: false, warmings: 0 }
+  state.warming = () => {
+    state.warmings++
+    return state.ready ? null : new Promise((r) => (release = r))
+  }
+  const f = fakeContext()
+  f.conns.set("slow", { connection: { type: "credential", id: "cred_1" }, value: { type: "key", key: "sk" } })
+  const stop = await setup(f.ctx, slow(state))
+  await until(() => f.reloads.model === 1 && !!release)
+  expect(f.providers()[0].models.map((m) => m.name)).toEqual(["Stub"])
+  expect(state.reads).toBe(1)
+  state.ready = true
+  release(true)
+  await until(() => f.reloads.model === 2)
+  expect(f.providers()[0].models.map((m) => m.name)).toEqual(["Full"])
+  // once: the second read doesn't ask again, so nothing loops
+  await new Promise((r) => setTimeout(r, 20))
+  expect(state.reads).toBe(2)
+  expect(state.warmings).toBe(1)
+  stop()
+})
+
+test("a plugin with nothing warming is read once at startup", async () => {
+  const { setup } = await import(join(packages, "agy-cli", "opencode2.mjs"))
+  const state = { reads: 0, ready: true, warming: () => null }
+  const f = fakeContext()
+  f.conns.set("slow", { connection: { type: "credential", id: "cred_1" }, value: { type: "key", key: "sk" } })
+  const stop = await setup(f.ctx, slow(state))
+  await until(() => f.reloads.model === 1)
+  await new Promise((r) => setTimeout(r, 20))
+  expect(state.reads).toBe(1)
+  stop()
+})
+
+// an account's list read through its workspace config, which can hide a
+// bundled model (plugins#1642, anice520): a read that fails keeps the list
+// that account last read, never the bundled one or another account's
+function workspace(state) {
+  return {
+    WorkspacePlugin: async () => ({
+      auth: { provider: "ws", methods: [{ type: "api", label: "Workspace key" }] },
+      config: async (cfg) => {
+        cfg.provider.ws = { npm: "@ai-sdk/openai-compatible", name: "Workspace", models: { m1: { name: "M1" }, m2: { name: "M2" }, m3: { name: "M3" } } }
+      },
+      provider: {
+        id: "ws",
+        models: async (p, { auth }) => {
+          state.reads.push(auth.key)
+          const answer = state.answers[auth.key]
+          if (answer instanceof Error) throw answer
+          return answer
+        },
+      },
+    }),
+  }
+}
+
+test("a failed read keeps the list that account last read, not the bundled one (plugins#1642)", async () => {
+  const { setup } = await import(join(packages, "trae", "opencode2.mjs"))
+  const state = { reads: [], answers: { "sk-a": { m1: { name: "M1" } }, "sk-b": { m2: { name: "M2" }, m3: { name: "M3" } } } }
+  const f = fakeContext()
+  const A = { connection: { type: "credential", id: "cred_a" }, value: { type: "key", key: "sk-a" } }
+  const B = { connection: { type: "credential", id: "cred_b" }, value: { type: "key", key: "sk-b" } }
+  const names = () => f.providers()[0].models.map((m) => m.name)
+  const switchTo = async (acct) => {
+    const n = f.reloads.model
+    f.conns.set("ws", acct)
+    f.emit({ type: "credential.switched", data: { integrationID: "ws", credentialID: acct.connection.id } })
+    await until(() => f.reloads.model > n)
+  }
+  f.conns.set("ws", A)
+  const stop = await setup(f.ctx, workspace(state))
+  await until(() => f.reloads.model === 1)
+  // A's workspace hides M2 and M3
+  expect(names()).toEqual(["M1"])
+  await switchTo(B)
+  expect(names()).toEqual(["M2", "M3"])
+  // back to A, whose workspace config answers 503 this time
+  state.answers["sk-a"] = new Error("HTTP 503")
+  await switchTo(A)
+  expect(state.reads).toEqual(["sk-a", "sk-b", "sk-a"])
+  expect(names()).toEqual(["M1"])
+  // and B's list is still B's when its read fails too
+  state.answers["sk-b"] = new Error("HTTP 503")
+  await switchTo(B)
+  expect(names()).toEqual(["M2", "M3"])
+  // an empty list read is an empty list, kept as such
+  state.answers["sk-a"] = {}
+  await switchTo(A)
+  expect(names()).toEqual([])
+  state.answers["sk-a"] = new Error("HTTP 503")
+  await switchTo(B)
+  await switchTo(A)
+  expect(names()).toEqual([])
+  stop()
+})
+
+test("an account whose list was never read gets the bundled list when its read fails (plugins#1642)", async () => {
+  const { setup } = await import(join(packages, "trae", "opencode2.mjs"))
+  const state = { reads: [], answers: { "sk-a": { m1: { name: "M1" } }, "sk-c": new Error("HTTP 503") } }
+  const f = fakeContext()
+  f.conns.set("ws", { connection: { type: "credential", id: "cred_a" }, value: { type: "key", key: "sk-a" } })
+  const stop = await setup(f.ctx, workspace(state))
+  await until(() => f.reloads.model === 1)
+  f.conns.set("ws", { connection: { type: "credential", id: "cred_c" }, value: { type: "key", key: "sk-c" } })
+  f.emit({ type: "credential.switched", data: { integrationID: "ws", credentialID: "cred_c" } })
+  await until(() => f.reloads.model === 2)
+  expect(f.providers()[0].models.map((m) => m.name)).toEqual(["M1", "M2", "M3"])
+  stop()
 })

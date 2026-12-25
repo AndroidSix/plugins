@@ -26,6 +26,7 @@ export const messages: Record<LocaleId, MessageTree> = {
       waitAuth: "等待授权", showRequest: "查看授权请求", running: "运行中 {s}s", error: "出错",
       closedResume: "已关闭 · 发送消息将续接", threadInfo: "对话信息",
       panelChanges: "改动（Ctrl+J）", panelFiles: "文件", panelTerminal: "终端",
+      openInIde: "用 IDE 打开项目", openedInIde: "已用 {ide} 打开", openInIdeFail: "无法用 IDE 打开：",
     },
     sidebar: {
       newProject: "新建项目", collapse: "收起侧栏", expand: "展开侧栏", filterPlaceholder: "过滤对话标题", searchTitle: "搜索（Ctrl+K）",
@@ -81,6 +82,7 @@ export const messages: Record<LocaleId, MessageTree> = {
         pi: "Pi 本身从不询问：命令和改文件直接执行（扩展发起的确认仍会问你）",
       },
       imagesByPath: "{agent} 不能直接看图片：会把图片的文件路径发给它（它能用文件工具打开）。",
+      pdfByPath: "{agent} 不能直接读 PDF：会把 PDF 的文件路径发给它（它能用文件工具打开）。",
       agentModel: "Agent & model", agentLocked: "Agent (locked)", agent: "Agent",
       model: "Model", searchModel: "Search", searchAllModels: "Search models…", providers: "Agent",
       agentLockedHint: "已开始的对话不能更换 Agent；要用别的 Agent 请新建对话。",
@@ -89,7 +91,7 @@ export const messages: Record<LocaleId, MessageTree> = {
       refreshModels: "刷新模型列表", refreshingModels: "正在刷新…",
       // Options below the composer are English throughout (as in Paseo); hint text stays Chinese
       defaultModel: "默认", defaultEffort: "默认", defaultEffortNamed: "默认（{level}）",
-      effortTitle: "思考强度", modeTitle: "权限模式", attachTitle: "附件（图片/文本）",
+      effortTitle: "思考强度", modeTitle: "权限模式", attachTitle: "附件",
       failSwitchAgent: "切换 Agent 失败：", failSend: "发送失败：", failUpload: "附件上传失败：",
       uploadFailed: "上传失败", steerTag: "插话",
       cursorAutoReview: "自动接受权限提示（Auto-review）",
@@ -152,6 +154,7 @@ export const messages: Record<LocaleId, MessageTree> = {
     },
     panel: {
       changes: "改动", files: "文件", terminal: "终端", closeTitle: "关闭（Ctrl+J）",
+      revealMac: "在 Finder 中显示", revealWin: "在资源管理器中显示", revealLinux: "在文件管理器中显示", revealFail: "无法显示：",
       pickProject: "先选一个项目", notGit: "这个项目不是 git 仓库", clean: "工作区干净",
       branch: "当前分支", loadingDiff: "加载 diff…", diffTooLarge: "diff 超过 1MB，不显示",
       discardTitle: "放弃改动", discardUntracked: "放弃 {path} 的改动？\n未跟踪文件会被移到回收目录（trash/discarded），不会直接删除。",
@@ -245,6 +248,7 @@ export const messages: Record<LocaleId, MessageTree> = {
       waitAuth: "Waiting for approval", showRequest: "Show the request", running: "Running {s}s", error: "Error",
       closedResume: "Closed · send a message to resume", threadInfo: "Conversation info",
       panelChanges: "Changes (Ctrl+J)", panelFiles: "Files", panelTerminal: "Terminal",
+      openInIde: "Open project in IDE", openedInIde: "Opened in {ide}", openInIdeFail: "Couldn't open in an IDE: ",
     },
     sidebar: {
       newProject: "New project", collapse: "Collapse sidebar", expand: "Expand sidebar", filterPlaceholder: "Filter conversations", searchTitle: "Search (Ctrl+K)",
@@ -302,6 +306,7 @@ export const messages: Record<LocaleId, MessageTree> = {
         pi: "Pi itself never asks: commands and edits run directly (dialogs from Pi extensions still ask you)",
       },
       imagesByPath: "{agent} can't see images directly: it gets the image's file path instead (it can open it with its file tools).",
+      pdfByPath: "{agent} can't read PDFs directly: it gets the PDF's file path instead (it can open it with its file tools).",
       agentModel: "Agent & model", agentLocked: "Agent (locked after first message)", agent: "Agent",
       model: "Model", searchModel: "Search", searchAllModels: "Search all models…", providers: "Providers",
       agentLockedHint: "The agent can't change after the conversation starts. Start a new conversation to use another agent.",
@@ -309,7 +314,7 @@ export const messages: Record<LocaleId, MessageTree> = {
       pickModel: "Choose model", noModelMatch: "No matching models",
       refreshModels: "Refresh models", refreshingModels: "Refreshing…",
       defaultModel: "Default", defaultEffort: "Default", defaultEffortNamed: "Default ({level})",
-      effortTitle: "Reasoning effort", modeTitle: "Permission mode", attachTitle: "Attachments (images / text)",
+      effortTitle: "Reasoning effort", modeTitle: "Permission mode", attachTitle: "Attach files",
       failSwitchAgent: "Could not switch agent: ", failSend: "Send failed: ",
       failUpload: "Upload failed: ", uploadFailed: "Upload failed", steerTag: "Steer",
       cursorAutoReview: "Auto accept permission prompts",
@@ -369,6 +374,7 @@ export const messages: Record<LocaleId, MessageTree> = {
     },
     panel: {
       changes: "Changes", files: "Files", terminal: "Terminal", closeTitle: "Close (Ctrl+J)",
+      revealMac: "Reveal in Finder", revealWin: "Show in Explorer", revealLinux: "Show in file manager", revealFail: "Couldn't show it: ",
       pickProject: "Select a project first", notGit: "This folder is not a git repository", clean: "Working tree clean",
       branch: "Current branch", loadingDiff: "Loading diff…", diffTooLarge: "Diff is over 1MB — not shown",
       discardTitle: "Discard changes", discardUntracked: "Discard changes to {path}?\nUntracked files move to trash/discarded.",

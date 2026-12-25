@@ -5,7 +5,7 @@
 // - store 损坏 → fatal：服务照起让页面显示原因，但绝不启动调度、拒绝一切写操作。
 // - 单实例锁被别人持有 → lockedBy：页面只读展示，同样不启动调度。
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path, { basename, extname, join, resolve } from "node:path";
 import { buildDiagnostics } from "./diagnostics";
 import { fetchCatalog } from "./gateway";
@@ -16,12 +16,37 @@ import { errText } from "./types";
 
 /** 页面请求 /api/* 用的口令头 */
 export const TOKEN_HEADER = "x-window-warmup-token";
+/** 存储在数据目录下的口令文件名，进程重启时复用 */
+export const TOKEN_FILE = "token";
 /** 本插件服务的自标记响应头：所有响应都带，识别「这是窗口预热的服务」 */
 export const MARKER_HEADER = "x-window-warmup";
 /** 启动前探测已有实例的超时：挂着不响应的服务按「不是本插件」处理 */
 const PROBE_TIMEOUT_MS = 2_000;
 /** JSON 请求体上限：任务字段都很小，超限必然不是页面发的 */
 const BODY_LIMIT = 64 * 1024;
+
+/**
+ * 读出已有口令；没有或内容损坏则生成新口令落盘。
+ * 进程重启（如安装/升级其他插件导致插件宿主重启）时口令保持不变，
+ * 正在打开的页面无需重新载入、轮询不报错。
+ */
+export async function loadOrCreateToken(dir: string): Promise<string> {
+  const file = join(dir, TOKEN_FILE);
+  try {
+    const text = (await readFile(file, "utf8")).trim();
+    if (/^[0-9a-f]{64}$/.test(text)) return text;
+  } catch {
+    /* 没这个文件或读失败就新生成 */
+  }
+  const generated = randomBytes(32).toString("hex");
+  try {
+    await mkdir(dir, { recursive: true });
+    await writeFile(file, generated, { encoding: "utf8", mode: 0o600 });
+  } catch {
+    /* 无法写入（比如无写权限目录）退化为内存口令 */
+  }
+  return generated;
+}
 
 /**
  * 探测端口上有没有本插件的服务在应答（所有响应都带 MARKER_HEADER）。
@@ -135,7 +160,7 @@ export async function startService(opts: ServiceOptions): Promise<ServiceHandle>
     else lockedBy = lock.pid; // pid 0 = 持有者身份无法判断
   }
 
-  const token = randomBytes(32).toString("hex");
+  const token = await loadOrCreateToken(opts.dir);
   let stopped = false;
 
   let server: ReturnType<typeof Bun.serve>;
@@ -314,6 +339,7 @@ export async function startService(opts: ServiceOptions): Promise<ServiceHandle>
       theme: url.searchParams.get("theme") ?? "",
       tokens: url.searchParams.get("tokens") ?? "",
     };
+    if (url.searchParams.get("wall") === "1") bootData.wall = "1";
     const lang = url.searchParams.get("lang") ?? "";
     if (/^[a-zA-Z-]{2,10}$/.test(lang)) bootData.lang = lang;
     const boot = JSON.stringify(bootData).replaceAll("<", "\\u003c");
@@ -333,14 +359,22 @@ export async function startService(opts: ServiceOptions): Promise<ServiceHandle>
     // Chromium 按 URL 匹配所以没事。经 magpie web 转发时 Host 已被改成 127.0.0.1，服务端
     // 也无从得知页面的真实地址，只能放宽到 http/https。脚本仍只认 nonce 与本服务自身，
     // 渲染一律 textContent，放宽 connect-src 不额外打开注入口。
+    // script-src / default-src（style.css、图标走它）同理：sandbox 框架里 WebKit 的 'self' 匹配不上
+    // opaque origin，外置的 app.js 与 style.css 会被拒，页面整片空白。把服务自己的回环源写在
+    // 'self' 旁边；不写 [::1]（CSP 的 host-source 没有 IPv6 字面量，服务也只监听 127.0.0.1）。
+    const own = `http://127.0.0.1:${server.port} http://localhost:${server.port}`;
+    // frame-ancestors 的 * 只匹配 http(s) 等网络 scheme。magpie 的 macOS/Linux 桌面窗口是
+    // wails://localhost，系统 WebKit 拿 * 去比它对不上，整个框架被拦下，侧边栏里的页面一直是空的
+    // （服务只收到对 / 的请求）；Windows 的窗口是 http://wails.localhost，浏览器里是 http(s)，所以都正常。
+    // 在 * 旁边写上 wails:。
     const headers = {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
       "referrer-policy": "no-referrer",
       "x-content-type-options": "nosniff",
       "content-security-policy":
-        `default-src 'self'; script-src 'self' 'nonce-${nonce}'; ` +
-        "connect-src 'self' http: https:; frame-ancestors *",
+        `default-src 'self' ${own}; script-src 'self' ${own} 'nonce-${nonce}'; ` +
+        "connect-src 'self' http: https:; frame-ancestors * wails:",
     };
     // HEAD 只给头不带体（安全头与 GET 一致），语义上不把整页带上
     return new Response(req.method === "HEAD" ? null : html, { headers });
@@ -389,7 +423,7 @@ export async function startService(opts: ServiceOptions): Promise<ServiceHandle>
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders(origin) });
     if (url.pathname.startsWith("/api/")) {
       if (!tokenOK(req.headers.get(TOKEN_HEADER))) {
-        return json({ error: "口令不对：请重新打开窗口预热页" }, 401, corsHeaders(origin));
+        return json({ error: "口令不对：请重新打开窗口预热页", reload: true }, 401, corsHeaders(origin));
       }
       return api(req, url, origin);
     }

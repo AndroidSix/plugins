@@ -1,5 +1,66 @@
 # Changelog
 
+## 0.5.13 — 2026-12-14
+
+- 登录 Cookie 读取与续期页面导航改用共享 Runtime 的 `cookies()`、`page()`、`page.goto()` 操作，插件不再直接发送 CDP 命令；Runtime 的原始 `send()` 保留给更高层调用。
+
+## 0.5.12 — 2026-12-14
+
+- 「找不到浏览器」错误文案把 Brave 一并列出（自动发现本就会探测 Brave），并明确建议安装 Chrome / Microsoft Edge / Brave，`MCLAW_CHROME_PATH` 示例改为通用的 `/path/to/browser`。
+- README 的登录流程补上条件出现的「用哪个浏览器打开登录窗口？」选择框：本机装了 2 个及以上 Chromium 内核浏览器且未设 `MCLAW_CHROME_PATH` 时弹出，第一项「自动选择」，选中的具体浏览器随账号保存、续期沿用。
+
+## 0.5.11 — 2026-12-14
+
+- 浏览器选择项按「realpath 安装目录 + 浏览器名」去重：Debian 包装脚本与同目录二进制合并，但 `/usr/bin/chromium` 与 `/usr/bin/brave` 仍分开。
+- 选择列表改为首次读取 `prompts` 时懒发现并缓存，插件加载不再触发 Windows 注册表 PowerShell 探测。
+- OpenCode 2.x 适配器在 setup 阶段就会同步读取 `prompts`（宿主 `integration.transform` 注册即执行）；这类宿主的选择框改用固定安装路径的静态候选，不再同步探测默认浏览器注册表。Magpie 仍在打开登录时做完整发现（含默认浏览器 / Chrome++ portable），Auto 与登录预检始终走完整发现。
+- 续期保存的浏览器失效时，错误文案改为准确说明「不同厂商或版本的浏览器不保证能打开同一个 profile」。
+- 续期前校验账号保存的浏览器可执行文件（POSIX X_OK / Windows 文件检查），失效时给出可操作错误且不静默换浏览器。
+- 浏览器选择列表只列本机真实可启动的文件：在 POSIX 上同样要求 X_OK，与登录预检口径一致，避免用户选中一个预检必然拒绝的候选。
+- `openMclawBrowser` 开放最窄 `open` 注入缝，端到端证明配置变更会到达启动层。
+
+## 0.5.10 — 2026-12-14
+
+- 共享 Chromium Runtime 在启动 Edge 时统一加 `--edge-skip-compat-layer-relaunch`，避免 Windows 兼容层重启丢掉 CDP 管道 fd（pipe/port/无 CDP 三种启动都覆盖）。
+- 恢复浏览器选择：只列出本机真实存在的浏览器，选中的可执行文件交给 Runtime 并随账号保存；后台续期复用同一浏览器，老账号仍自动探测。
+
+## 0.5.8 — 2026-12-11
+
+- 支持仅有灵犀／快速对话实例的账号。`agent/list` 失败时仍通过 `apikey/get` 获取模型和实时倍率；两个接口都失败且没有当前凭证对应的实例 ID 时，直接回退静态目录。
+
+## 0.5.7 — 2026-12-07
+
+- 采用贡献者提供的逐模型上下文值，避免宿主过早在 200K 压缩或截断，并补充 GLM-5.2 的静态条目。Qwen、DeepSeek 和 GLM-5.3 有 MClaw 实测支持，GLM-5.2 和 Seed-2.0 采用参考值。动态目录缺少模型配置时按模型补取窗口，目录之外的模型仍采用 200K。
+
+## 0.5.6 — 2026-11-30
+
+- 将 HTTP 200 的额度耗尽响应（`tokenStatus: over` / `token_status`，或明确错误信封）转换成 `502 quota_exhausted`，保留登录态，让宿主可以进行故障切换。普通回答讨论额度或余额不足时原样透传，不再凭回答关键词误判。
+- SSE 检查按完整事件处理，支持任意网络/UTF-8 分块、心跳、空角色帧、CRLF 与多行 data；正常正文、推理或工具增量一到就立即透传。预读最多 64 KiB / 16 个事件，超过上限后原样透传；正文已经开始后的错误不能再改 HTTP 状态。
+- HTTP 401 仍表示登录失效；其他非配额错误保留原始状态、响应头与字节。非流式 JSON 也识别明确的额度状态。
+- 新增额度与流式回归测试，包内测试共 71 个（无真实网络或浏览器登录）。
+
+## 0.5.5 — 2026-11-28
+
+- 同步社区通用 OpenCode 2 适配器：模型目录读取失败时保留同一账号最近一次成功目录，避免隐藏模型重新出现；不同账号不共享目录，最多缓存 32 个账号，仅存内存。
+- 补齐社区适配器的可选字段与后台预热后一次性刷新支持（2026-11-07 / 11-13）。
+
+## 0.5.4 — 2026-11-16
+
+- 同步社区进程存活检查 `proc.mjs`：Linux 僵尸进程不再占住浏览器 profile 锁，避免后续登录或续期一直等待。
+
+## 0.5.3 — 2026-11-09
+
+浏览器登录的「开始前」预检与提示语（对应源仓库 issue #1「弹不出登陆界面，找不到chrome」，做法对齐 magpie-community/plugins#825 对 inkstone 的修法）：
+
+- **authorize 阶段就失败，不再先说「窗口已弹出」**：登录前的图形界面/浏览器预检放在 `authorize` 里、`opened: true` 之前；没有可用浏览器或 Linux 无 `DISPLAY`/`WAYLAND_DISPLAY` 时直接返回 `type: 'failed'`，错误在选登录方式时就可见，而不是拖到 callback。此前无预检、无条件返回 `opened: true` +「已弹出专用 Chrome 窗口」，正是社区 #825 批评的形状。
+- **单一 `requireBrowser()` helper**：浏览器定位与「找不到」文案只此一份，`authorize` 预检、登录、续期共用；`launch()` 的 ENOENT 分支复用同一文案，避免多处漂移。
+- **浏览器候选表扩充**：macOS 增加 Edge / Chromium / Brave 与 `~/Applications`，Windows 增加 Edge×3，Linux 增加 `microsoft-edge` 与 `/opt/google/chrome/chrome`；仍是自维护表 + 自己 spawn（不查 PATH、不用系统默认浏览器，与社区其他登录插件一致）。
+- **`MCLAW_CHROME_PATH` 校验存在/可执行**：写错路径给专属报错「指向的浏览器不存在或不可执行」，不再混成误导性的「找不到 Chrome」；Windows 用 `F_OK`、其余用 `X_OK`。
+- **README 写明登录前提**：需本机 Chromium 内核浏览器（Safari 不行并给原因）+ 有图形界面的本地会话；远程/SSH/容器/无头环境不支持弹窗，附 `MCLAW_CHROME_PATH` 示例。
+- **instructions 按实际行为写**：「专用浏览器窗口…登录成功后自动检测并继续，窗口由插件自己关闭，不需要手动关窗」（CDP 轮询 Cookie，不依赖用户关窗）。
+- **测试加固**：合并评论里的非阻塞 follow-up——magpie 式取消用例改用两个独立 `AbortController`，只 abort callback 的那个，并断言 authorize 的 signal 未被碰；临时摘掉 callback 的 signal 接线该用例会报红。新增 `browser-path.test.mjs` 覆盖三平台候选表、空候选、override 写错/正确、有/无 DISPLAY、预检通过的 authorize 行为。测试 30 → 41。
+- **测试不依赖测试机平台**（市场 PR #898 首轮 CI 在无头 Ubuntu 上报红）：「找不到浏览器」用例原本只注入空候选，在无 `DISPLAY` 的 Linux runner 上会先命中无 GUI 预检，拿不到预期的浏览器报错。新增 `signinEnv` / `signinPlatform` 测试缝，两条预检各自可确定性触发；本机 macOS 与清空 DISPLAY 的无头模拟下均 41 pass。
+
 ## 0.5.2 — 2026-11-05
 
 - **magpie 式取消立即收尾**：magpie 在 authorize 之后**立刻**调 `callback(undefined, { signal })`，用户取消/登录超时时 abort signal——之前 callback 不读 signal、`clearTimeout` 又把 5 分钟兜底定时器拆了，Chrome 会一直开满 10 分钟 deadline（甚至给已被宿主放弃的登录继续取 key）。现在 `authorize` 和 `callback` 都接 signal：`signal.aborted` 先查、`addEventListener('abort', …, { once: true })` 后挂，abort 一到立即收尾。

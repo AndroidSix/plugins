@@ -43,6 +43,11 @@
 //   binaryPolicy: 'fail'|'guide'  fail (default) returns 403 for a binary part; guide
 //                                withholds every binary part and injects a local-tool prompt.
 //   guideTools: string[]          tool names advertised to the model in guide mode.
+//   disabledAgents: string[]      Magpie agent ids that bypass this gate completely.
+//                                [] (default) protects every agent. Only explicit ids
+//                                (or globs) are bypassed; new agents stay protected.
+//   protectUnknownAgent: bool    true (default). When false, a request whose
+//                                ctx.agent is empty is allowed through unchanged.
 //   allowUnknownProtocol: bool   false (default). When false, a request whose
 //                                ctx.protocol is not chat/responses/anthropic/
 //                                gemini is rejected (the gate cannot classify it).
@@ -111,6 +116,8 @@ var DEFAULTS = {
   localModels: [],
   localProviders: [],
   binaryPolicy: 'fail',
+  disabledAgents: [],
+  protectUnknownAgent: true,
   allowUnknownProtocol: false,
   // A one-page invoice PDF is ~1-3 KB: ~1.4-4 k base64 chars, ~2-6 k hex chars. The
   // threshold is deliberately below that, because a smaller encoded document was a real
@@ -176,6 +183,22 @@ function strList(opts, key) {
     if (typeof v[i] === "string" && v[i].length > 0 && v[i].length < 200) out.push(v[i]);
   }
   return out;
+}
+
+// The agent id magpie classified for this request. It is host-supplied metadata,
+// never a User-Agent string, so it is safe to use for policy selection.
+function agentOf(ctx) {
+  try {
+    return ctx && typeof ctx.agent === "string" ? clip(ctx.agent, 120) : "";
+  } catch (e) {
+    return "";
+  }
+}
+
+function agentEnabled(opts, ctx) {
+  var agent = agentOf(ctx);
+  if (agent === "") return boolOpt(opts, "protectUnknownAgent", DEFAULTS.protectUnknownAgent);
+  return !matchesAny(opts.disabledAgents, agent);
 }
 
 function allowModelsOpt(opts) {
@@ -584,6 +607,8 @@ function resolvedOptions(raw) {
     localModels: strList(source, "localModels"),
     localProviders: strList(source, "localProviders"),
     binaryPolicy: policyOpt(source, "binaryPolicy", DEFAULTS.binaryPolicy),
+    disabledAgents: strList(source, "disabledAgents"),
+    protectUnknownAgent: boolOpt(source, "protectUnknownAgent", DEFAULTS.protectUnknownAgent),
     guideTools: strList(source, "guideTools"),
     allowUnknownProtocol: boolOpt(source, "allowUnknownProtocol", DEFAULTS.allowUnknownProtocol),
     blobBase64Chars: numOpt(source, "blobBase64Chars", DEFAULTS.blobBase64Chars, 64, 1000000),
@@ -802,7 +827,7 @@ function rejectOrBlank(body, ctx, block, opts) {
 // Guide policy: withhold bytes, keep enough metadata for the model to choose a tool
 // ---------------------------------------------------------------------------
 
-function guideMime(node) {
+function guideMimeCandidate(node) {
   var candidates = [
     node.media_type, node.mediaType, node.mime_type, node.mimeType,
     node.source && (node.source.media_type || node.source.mediaType),
@@ -813,8 +838,7 @@ function guideMime(node) {
   ];
   for (var i = 0; i < candidates.length; i++) {
     if (typeof candidates[i] === 'string' && candidates[i].length > 0) {
-      var candidate = candidates[i].slice(0, 100);
-      if (/^[A-Za-z0-9][A-Za-z0-9.+-]*\/[A-Za-z0-9][A-Za-z0-9.+-]*$/.test(candidate)) return candidate;
+      return candidates[i];
     }
   }
   var url = typeof node.image_url === 'string' ? node.image_url : node.image_url && node.image_url.url;
@@ -822,11 +846,33 @@ function guideMime(node) {
   if (typeof url === 'string' && url.indexOf('data:') === 0) {
     var comma = url.indexOf(',');
     if (comma > 5) {
-      var mime = url.slice(5, comma).split(';')[0].slice(0, 100);
-      if (/^[A-Za-z0-9][A-Za-z0-9.+-]*\/[A-Za-z0-9][A-Za-z0-9.+-]*$/.test(mime)) return mime;
+      var mime = url.slice(5, comma).split(';')[0];
+      if (mime.length > 0) return mime;
     }
   }
   return '';
+}
+
+// The guide prompt only needs a coarse class. Never echo raw media_type: it is
+// untrusted metadata and exact subtypes/parameters are not useful for tool choice.
+function guideMediaClass(node, kind) {
+  var candidate = guideMimeCandidate(node);
+  // Do not normalize an unbounded untrusted string outside the scan budget.
+  // 256 is above the longest usable type/subtype+parameters prefix and keeps
+  // this step O(1) for oversized metadata.
+  if (candidate.length > 256) candidate = '';
+  candidate = candidate.split(';')[0].trim().toLowerCase();
+  if (candidate.indexOf('image/') === 0) return 'image';
+  if (candidate === 'application/pdf' || candidate === 'application/x-pdf') return 'pdf';
+  if (candidate === 'application/msword' || candidate === 'application/vnd.ms-excel' ||
+    candidate === 'application/vnd.ms-powerpoint' ||
+    candidate.indexOf('application/vnd.openxmlformats-officedocument.') === 0) return 'office';
+  if (candidate.indexOf('audio/') === 0) return 'audio';
+  if (candidate.indexOf('video/') === 0) return 'video';
+  if (kind === 'image' || kind === 'image_url' || kind === 'input_image') return 'image';
+  if (kind === 'audio' || kind === 'input_audio') return 'audio';
+  if (kind === 'video' || kind === 'input_video') return 'video';
+  return 'unknown';
 }
 
 function guideBytes(node) {
@@ -848,10 +894,10 @@ function guideBytes(node) {
 }
 
 function guideText(node, kind, opts) {
-  var mime = guideMime(node);
+  var media = guideMediaClass(node, kind);
   var bytes = guideBytes(node);
   var bits = ['type ' + kind];
-  if (mime !== '') bits.push('mime ' + mime);
+  bits.push('media ' + media);
   if (bytes !== null) bits.push('bytes ' + bytes);
   var text = '[A binary attachment was withheld locally and was NOT sent to you (' + bits.join('; ') +
     '). Do not claim to have seen it. First ask how the user/agent can process or read it locally';
@@ -951,6 +997,7 @@ function guideBody(body, ctx, opts) {
 // fail-closed outcome available here; returning nothing would send the body.
 export function onRequest(body, ctx) {
   var opts = gateOptions(ctx);
+  if (!agentEnabled(opts, ctx)) return body;
   counters.requests++;
   var decision;
   try {
@@ -1020,6 +1067,7 @@ function findFirstBinary(value, partContext, depth, state, opts, atRoot) {
 // middleware's injection, or a timed-out onRequest could still put bytes here.
 export function onProvider(body, ctx) {
   var opts = gateOptions(ctx);
+  if (!agentEnabled(opts, ctx)) return body;
   var decision;
   try {
     decision = inspect(body, ctx);
@@ -1086,7 +1134,7 @@ export function onUsage(row, options) {
     if (status >= 500) usage.errors++;
     else if (row && (row.errorType || row.error_type)) usage.errors++;
 
-    var every = numOpt(opts, "logEveryRows", DEFAULTS.logEveryRows, 1, 10000);
+    var every = numOpt(opts, "logEveryRows", DEFAULTS.logEveryRows, 1, 100000);
     if (usage.rows === 1 || usage.rows % every === 0) {
       logLine(
         "privacy-gate: usage rows=" + usage.rows +

@@ -1,11 +1,15 @@
 {
   "name": "@magpie-community/middleware-privacy-gate",
-  "version": "0.1.0",
-  "description": "Structural egress gate for Magpie's gateway: rejects image, file and audio parts, encoded blobs and models outside the allowlist when Magpie cannot mask them locally; does not mask text. Companion to the ShyPie DSH bundle for DeepSeek Harness.",
+  "version": "0.4.2",
+  "description": "Structural egress gate for Magpie: withholds or rejects image/file/audio parts, encoded blobs and disallowed models, and guides agents toward local extraction when Magpie cannot mask text. Companion to ShyPie for DeepSeek Harness.",
   "type": "module",
   "files": [
     "privacy-gate.middleware.js",
-    "README.md"
+    "README.md",
+    "BRAND.md",
+    "assets",
+    "docs",
+    "page"
   ],
   "keywords": [
     "magpie",
@@ -25,11 +29,44 @@
   },
   "magpie": {
     "middleware": "./privacy-gate.middleware.js",
+    "icon": "https://raw.githubusercontent.com/magpie-community/plugins/main/packages/privacy-gate/assets/shypie-icon.svg",
+    "page": {
+      "title": "ShyPie Filter",
+      "titles": {
+        "zh": "ShyPie 防护"
+      },
+      "file": "page/index.html",
+      "icon": "page/icon.svg"
+    },
+    "panels": [
+      {
+        "slot": "agents",
+        "file": "page/agents-panel.html",
+        "title": "ShyPie protection",
+        "titles": {
+          "zh": "ShyPie 防护"
+        }
+      }
+    ],
+    "actions": [
+      {
+        "id": "shypie-protection",
+        "menu": "agent",
+        "title": "ShyPie protection",
+        "titles": {
+          "zh": "ShyPie 防护"
+        }
+      }
+    ],
+    "permissions": [],
     "options": {
       "allowModels": [],
       "localModels": [],
       "localProviders": [],
       "binaryPolicy": "fail",
+      "disabledAgents": [],
+      "protectUnknownAgent": true,
+      "extraAgents": [],
       "guideTools": [],
       "allowUnknownProtocol": false,
       "blobBase64Chars": 400,
