@@ -33,27 +33,58 @@ magpie plugin add github:w1207433681/magpie-live-compact
 | 选项 | 默认值 | 说明 |
 |---|---|---|
 | `agents` | `["codex"]` | 仅对 Codex 会话生效；设为空数组 `[]` 则对所有客户端生效 |
-| `guard` | `"off"` | 保护策略：`off`（默认，适配 Magpie 接非 OpenAI 模型，自动折叠更积极）/ `auto` / `on`（更强保护，接 ChatGPT / GPT-6 官方带签名推理时用） |
+| `guard` | `"off"` | 保护策略：`off`（默认，无签名模型最优、折叠最激进）/ `auto`（只护当前轮签名推理、历史可折）/ `on`（锁定整个请求，最保守） |
+| `maxStrikes` | `6` | 模型连续忽略折叠提醒多少次后，本轮内暂停催促。调高更"催"，调低更安静 |
 | `codexHome` | `""`（自动识别） | Codex 主目录。留空时依次使用 `CODEX_HOME` 环境变量、`~/.codex` |
 
 如需修改选项：
 
 ```sh
-magpie plugin options magpie-live-compact '{"agents":["codex"],"guard":"off"}'
+magpie plugin options magpie-live-compact '{"agents":["codex"],"guard":"off","maxStrikes":6}'
 ```
 
-## 为什么默认 `guard = "off"`
+## 配置建议：Magpie 接非 OpenAI / 多模型
 
-上游 `codex-live-compact` 从 v0.2.1 起，为保护 **GPT-6.x+ 的链式 / 签名推理**（`encrypted_content`、`reasoning_signature`、`redacted_thinking` 等 OpenAI Responses 的加密推理块），把"最后一条签名推理之前的整段历史"全部锁定为不可折叠。该逻辑只在 `project()`（Layer 2 投影）中生效。
+上游 `codex-live-compact` 从 v0.2.1 起，为保护 **GPT-6.x+ 的链式 / 签名推理**（`encrypted_content`、`reasoning_signature`、`redacted_thinking` 等 OpenAI Responses 加密推理块），把"最后一条签名推理之前的整段历史"全部锁定为不可折叠。这避免了 GPT 官方路由因改写签名前缀而校验失败，但代价是：只要请求里出现过签名推理项，几乎整段历史都被锁死、无法折叠——正是"更新后跑很久也不自动压缩"的根因。
 
-问题在于：**通过 Magpie 网关接入非 OpenAI 模型时，请求里通常根本不存在这些签名 / 加密推理项**（本插件会话状态里 `proxy.protectedPrefix` 为 `false`）。此时 `guard="auto"` 的"签名前缀锁"既没有保护对象，又因锁定范围更宽，导致自动折叠（`replace` / `fold`）频繁撞上 `Protected range` 而失败——表现为"会话跑很久也不自动压缩"。
+本插件把 `guard="auto"` 改回**只保护当前这一轮**里的签名推理（等于上游 0.1 的语义），历史组仍可折叠。于是：
 
-因此本插件默认 `guard="off"`：
+- **无签名推理模型**（DeepSeek / GLM / Qwen 等，Magpie 接非 OpenAI 的常态）：`off` 与 `auto` 等价，都只锁 `system`/`developer` 与当前用户轮，折叠最充分。默认 `off` 即可。
+- **带签名推理模型**（Claude 扩展思考的 `signature`、或经网关转发的 GPT responses）：`auto` 保住当前轮签名链、又允许折历史；`off` 则完全不保护签名（作者提示可能 invalidate signatures，非 OpenAI 上游一般无此校验）。按路由习惯二选一。
 
-- 只保留**真正必要**的保护——`system` / `developer` 指令组与**当前进行中的用户轮**永远不可折叠；被折叠的原文仍存 Shadow，可 `read` 回读。
-- 让历史工具输出 / 已完成组能被正常自动折叠，恢复预期的压缩效果。
+无论 `guard` 取何值：`system`/`developer` 指令组与当前进行中的用户轮永远不可折叠；被折叠原文存 Shadow 可 `read` 回读；大工具输出会**自动**转成 shadow 预览（与模型无关、始终生效）。
 
-**什么时候改回 `auto` / `on`**：如果你让 Codex 走 **ChatGPT / GPT-6 官方订阅路由**（会携带签名 / 加密推理链），请把 `guard` 改回 `"auto"`（或更保守的 `"on"`），以保护跨轮推理链不被折叠破坏。
+**折叠（`replace` / `fold`）需要模型主动调用 `live_compact_context`**，是模型驱动的，不是插件自动生成摘要。插件每轮注入 `<live_compact_notice>` 提醒；模型连续忽略至 `strikes` 达到 `maxStrikes`（默认 6）后，本轮内暂停催促，下个用户轮次重置。模型不配合时，插件仍靠自动 shadow 预览省 token，但不会凭空产出摘要。
+
+## 与上游 codex-live-compact 的差异（维护者参考）
+
+本插件的大部分核心代码（`src/`、`hooks.js`）是从上游 `codex-live-compact` v0.2.2 复制进来的（vendored），并非从零实现。我们只在这份副本的 `src/projection.js` 里改了几处，这几处改动就是**「补丁（patch）」**。核心差异（外加一个可调项）：
+
+| 位置 | 上游 v0.2.2 | 本插件 | 作用 |
+|---|---|---|---|
+| `groupWire()` 锁定范围 | `lastProtectedIndex = items.findLastIndex(signed)`；`locked = … first<=lastProtectedIndex …`——只要有签名推理，就锁住其后**整段历史前缀** | `protectedTurn = guard==='auto' && items.slice(active).some(signed)`；`locked = … (protectedTurn && i>=active)`——`auto` **只锁当前轮** | 恢复历史可折叠；上游写法在带签名路由上会冻结折叠 |
+| `groupWire()` 返回值 | `protectedPrefix: lastProtectedIndex>=0` | `protectedPrefix: protectedTurn` | 同上，避免把整条前缀误判为受保护 |
+| `project()` 选项 | 无 `maxStrikes`，硬编码 `s.strikes>=2` | `maxStrikes=6` 可配 | 折叠提醒的催促轮数可调 |
+
+> 这是**有意偏离上游**：上游的整段前缀锁是为 GPT 官方签名推理链完整性设计；本插件面向 Magpie 多模型路由（多为无签名），只需保护当前轮。若走 OpenAI 官方签名路由，请显式 `guard:"on"`（或直接用上游核心）。
+
+**什么时候需要「重打补丁」**
+
+以后你主动把插件核心升级到上游新版时：升级就是把上游新代码**整份覆盖**进 `src/`，这一覆盖会**冲掉**上面的改动、变回上游原样。所以覆盖完，要把那几处改动**重新加一遍**——这就是「重打补丁」，交给脚本自动做，不用手改代码。
+
+```sh
+# 1. 用新的上游核心覆盖 src/、hooks.js 等（保留 scripts/ 与 package.json 的 magpie 段）
+# 2. 重打本地补丁（幂等、安全）：
+node scripts/reapply-core-patch.mjs     # 或 npm run core:patch
+```
+
+脚本会认得「上游原版」那段代码，自动替换成「改过的」版本。三种结果：
+
+- `already applied`：现在已经是改过的样子，不重复改、直接退出（没升级核心时通常就是它）。
+- `applied N step(s)`：成功把改动写回文件。
+- 报错「匹配不上、不写入」：上游自己改了那段代码、原文对不上，脚本不会瞎改，需你手动合并后再跑。
+
+> 只有「主动升级上游核心」时才需要这一步；不升级、一直用当前这份就跟本不用跑。
 
 ## 运行日志与诊断
 
